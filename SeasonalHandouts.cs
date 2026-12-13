@@ -12,11 +12,16 @@ public sealed partial class SeasonalHandouts(IConfiguration config, ILogger<Seas
     public sealed record Block(string Id, string ModuleId, string Role, string Label, string Excerpt, PageImage[] Images, string? ReviewText = null);
     public sealed record SourceModule(string Id, string Title, string Lecture, int No, int Page, string BookId, string[] BlockIds, Dictionary<string,int> Roles);
     public sealed record SourceSection(string Title, string Lecture, int No, int Page, string BookId);
-    public sealed record Book(string Id, string Title, int Grade, string Season, string Tier, string Region, int Year);
+    public sealed record BookLecture(int No, string Title, int Page);
+    // 2026-12-13：书自带讲次表（讲次号、标题、印刷页），地区课位靠它从库里现组。
+    public sealed record Book(string Id, string Title, int Grade, string Season, string Tier, string Region, int Year,
+        BookLecture[]? Lectures = null);
     public sealed record OutlineModule(string Title, string Note, string? PreferredId, string? CardId = null);
     public sealed record Lecture(int No, string Title, string Origin, string SourceKind, string? BookId, OutlineModule[] Modules, string? ProgressUnitId = null);
-    // 2026-12-13：加地区维度。Region 为 null 表示老的「年级-季节-班型」三段式大纲（等同通用）。
-    public sealed record Plan(string Key, int Grade, string Season, string Tier, Lecture[] Lectures, string? EditionId = null, string? Region = null);
+    // 2026-12-13：加地区维度。Region 为 null 表示老的「年级-季节-班型」三段式大纲（等同通用）；
+    // Fallback 表示本地区没有可用原稿，讲次暂用通用稿；SourceBook/SourceTitle 记录市课位取的是哪本书。
+    public sealed record Plan(string Key, int Grade, string Season, string Tier, Lecture[] Lectures, string? EditionId = null,
+        string? Region = null, bool Fallback = false, string? SourceBook = null, string? SourceTitle = null);
     public sealed record Catalog(int Schema, Dictionary<string,Book> Books, Dictionary<string,SourceModule> Modules,
         Dictionary<string,Block> Blocks, Plan[] Plans, Dictionary<string,int> Counts,
         Dictionary<string,SourceSection>? Sections = null);
