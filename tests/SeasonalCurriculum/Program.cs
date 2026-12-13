@@ -80,11 +80,13 @@ static async Task Run(string dir,S.CurriculumPack pack,bool live)
         File.WriteAllText(tagsFile,Json.Write(new S.ArchiveTags(1,pack.Version,[])));
         var groups=new[]{("8-暑-A",1,quad),("7-春-S",0,axis),("7-暑-S+",0,read),("8-春-S",1,plot)};
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(8));
-        await Task.WhenAll(groups.Chunk(2).First().Select(Probe));
-        await Task.WhenAll(groups.Skip(2).Select(Probe));
+        var failed=0;
+        foreach (var row in groups)
+            if (!await Probe(row)) failed++;
+        if (failed>0) throw new Exception($"{failed} live synthetic cases did not pass");
         return;
 
-        async Task Probe((string key,int edition,string id) row) {
+        async Task<bool> Probe((string key,int edition,string id) row) {
             var sv=svc.Save(owner,row.key,Draft(row.key,row.edition,row.id,svc.Outline(owner,row.key).Revision));
             var begin=System.Diagnostics.Stopwatch.StartNew();
             try {
@@ -92,9 +94,10 @@ static async Task Run(string dir,S.CurriculumPack pack,bool live)
                 ValidateOutput(result,row.id);
                 Assert(result.Modules.Single().Parts.All(p=>p.Images.Length==0),"live test sent old material");
                 Console.WriteLine($"PASS {row.id} {row.key} mode=compose independent_review=true elapsed_s={(int)begin.Elapsed.TotalSeconds}");
+                return true;
             } catch(ApiException e) {
                 Console.WriteLine($"FAIL {row.id} {row.key} status={e.Status} after_s={(int)begin.Elapsed.TotalSeconds} reason={e.Message}");
-                throw;
+                return false;
             }
         }
     }
