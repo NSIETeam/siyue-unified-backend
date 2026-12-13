@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Siyue;
+if (args is ["--seasonal-local", ..]) { await SeasonalHandouts.RunLocal(args[1..]); return; }
 var indexHandoutReuse = args.Contains("--index-handout-reuse");
 var indexingLimit = 500;
 if (indexHandoutReuse) {
@@ -26,6 +27,7 @@ builder.Services.AddScoped<PrepWorkspace>();
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<SimilarQuestionBank>();
 builder.Services.AddScoped<ModuleLibrary>();
+builder.Services.AddSingleton<SeasonalHandouts>();
 builder.Services.AddSingleton<UsageOrganizationStore>();
 builder.Services.AddSingleton<LibraryWorkspaceStore>();builder.Services.AddScoped<LibraryWorkspace>();
 builder.Services.AddScoped<ResearchImport>();
@@ -149,6 +151,7 @@ TeacherWorkspaceDocument.Map(app);
 app.MapWrongPrintMcp();
 app.MapResearch();
 ModuleLibrary.Map(app);
+SeasonalHandouts.Map(app);
 ModuleDraft.Map(app);
 ModuleLibraryOutput.Map(app);
 app.MapLibraryWorkspace();app.MapOpenApi(); app.MapAutomation(); app.MapAuth(); app.MapCatalog(); app.MapLearning(); app.MapCourseMaterials(); app.MapLibraryEditing();
