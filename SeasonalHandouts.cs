@@ -12,16 +12,29 @@ public sealed partial class SeasonalHandouts(IConfiguration config, ILogger<Seas
     public sealed record Block(string Id, string ModuleId, string Role, string Label, string Excerpt, PageImage[] Images, string? ReviewText = null);
     public sealed record SourceModule(string Id, string Title, string Lecture, int No, int Page, string BookId, string[] BlockIds, Dictionary<string,int> Roles);
     public sealed record SourceSection(string Title, string Lecture, int No, int Page, string BookId);
-    public sealed record Book(string Id, string Title, int Grade, string Season, string Tier, string Region, int Year);
+    public sealed record BookLecture(int No, string Title, int Page);
+    // 2026-12-13：书自带讲次表（讲次号、标题、印刷页），地区课位靠它从库里现组。
+    public sealed record Book(string Id, string Title, int Grade, string Season, string Tier, string Region, int Year,
+        BookLecture[]? Lectures = null);
     public sealed record OutlineModule(string Title, string Note, string? PreferredId, string? CardId = null);
     public sealed record Lecture(int No, string Title, string Origin, string SourceKind, string? BookId, OutlineModule[] Modules, string? ProgressUnitId = null);
-    public sealed record Plan(string Key, int Grade, string Season, string Tier, Lecture[] Lectures, string? EditionId = null);
+    // 2026-12-13：加地区维度。Region 为 null 表示老的「年级-季节-班型」三段式大纲（等同通用）；
+    // Fallback 表示本地区没有可用原稿，讲次暂用通用稿；SourceBook/SourceTitle 记录市课位取的是哪本书。
+    public sealed record Plan(string Key, int Grade, string Season, string Tier, Lecture[] Lectures, string? EditionId = null,
+        string? Region = null, bool Fallback = false, string? SourceBook = null, string? SourceTitle = null);
     public sealed record Catalog(int Schema, Dictionary<string,Book> Books, Dictionary<string,SourceModule> Modules,
         Dictionary<string,Block> Blocks, Plan[] Plans, Dictionary<string,int> Counts,
         Dictionary<string,SourceSection>? Sections = null);
     public sealed record Snapshot(int Revision, Plan Plan);
     public sealed record SavePlan(int Revision, Plan Plan);
+    static readonly string[] Regions = ["济南","广州","通用"];
+    const string GeneralRegion = "通用";
     static readonly Regex PlanKey = new("^[789]-[春寒秋暑]-(?:A|S[+]?)$", RegexOptions.CultureInvariant);
+    // 四段式：地区-年级-季节-班型。地区只认这三个值（其余城市归「通用」）；班型是独立档，
+    // 推荐生/自招/超A 不并进 S+（2026-12-13 教研确认）。
+    // 五级锚点里只有这三段进 key：地区-年级-季节-班型。班型是独立档（推荐生/自招/超A 不是 S+ 的
+    // 别名），裸「培优」单独一档；没有班型标注的原稿统一成「不分班型」，不再散在没人点得到的地方。
+    static readonly Regex RegionPlanKey = new("^(?<region>济南|广州|通用)-(?<grade>[789])-(?<season>[春寒秋暑])-(?<tier>S[+]|S|A|超A|超B|自招|推荐生|推荐A|推荐B|推荐班|双周班|领航班|勤思|创新|培优班|不分班型)$", RegexOptions.CultureInvariant);
     static readonly Regex ImageName = new(@"^b[a-f0-9]{18}-m[0-9]+-r3-i[0-9]+-p[0-9]+[.]jpg$", RegexOptions.CultureInvariant);
     static readonly object[] WriteLocks = Enumerable.Range(0,64).Select(_ => new object()).ToArray();
     readonly SemaphoreSlim modelCapacity = new(3);
@@ -35,7 +48,7 @@ public sealed partial class SeasonalHandouts(IConfiguration config, ILogger<Seas
     {
         get {
             var root = config["SeasonalHandouts:Catalog"];
-            Guard.That(Enabled && !string.IsNullOrWhiteSpace(root), "四季讲义尚未配置资料库", 503);
+            Guard.That(Enabled && !string.IsNullOrWhiteSpace(root), "讲义尚未配置资料库", 503);
             return Path.GetFullPath(root);
         }
     }
@@ -62,8 +75,9 @@ public sealed partial class SeasonalHandouts(IConfiguration config, ILogger<Seas
 
     Plan Seed(string key)
     {
-        Guard.That(PlanKey.IsMatch(key), "请选择有效的年级、季节和班型", 404);
-        return ReadCatalog().Plans.Single(p => p.Key == key);
+        var catalog = ReadCatalog();
+        if (PlanKey.IsMatch(key)) return catalog.Plans.Single(p => p.Key == key);
+        return SeedRegion(key, catalog);
     }
 
     string DraftPath(Guid owner, string key)
@@ -89,8 +103,9 @@ public sealed partial class SeasonalHandouts(IConfiguration config, ILogger<Seas
     {
         var seed = Seed(key);
         var plan = input.Plan;
-        Guard.That(plan.Key == key && plan.Grade == seed.Grade && plan.Tier == seed.Tier && plan.Season == seed.Season,
-            "大纲须保存到当前年级、季节和班型");
+        Guard.That(plan.Key == key && plan.Grade == seed.Grade && plan.Tier == seed.Tier && plan.Season == seed.Season
+            && (plan.Region ?? "") == (seed.Region ?? ""),
+            "大纲须保存到当前地区、年级、季节和班型");
         Guard.That(plan.Lectures.Length <= 40 && plan.Lectures.Select(l => l.No).Distinct().Count() == plan.Lectures.Length, "讲次重复或超过 40 讲");
         foreach (var lecture in plan.Lectures) ValidateLecture(lecture);
         if (HasCurriculum(plan)) ValidateCurriculumOutline(plan,ReadCurriculum());
@@ -123,7 +138,10 @@ public sealed partial class SeasonalHandouts(IConfiguration config, ILogger<Seas
 
     public object Summary() {
         var catalog = ReadCatalog();
-        return new { catalog.Counts, plans=catalog.Plans.Select(p => new {p.Key,p.Grade,p.Season,p.Tier}), curriculum=CurriculumOptions() };
+        // 课位由库里现状生成：通用 36 个 + 各城市实际有的班型。前端 key 一律四段式，
+        // 三段式只留给历史链接；库里有但不该下发的班型不会出现在列表里。
+        return new { catalog.Counts, plans = RegionalSlots(catalog), regions = Regions,
+            tiers = TierOrder, curriculum = CurriculumOptions() };
     }
 
     public IResult Image(string name)

@@ -3,7 +3,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 namespace Siyue;
 
-public sealed record ModuleLibraryBook(string Id,string Title,string Category,string Subject,string Grade,string Region,string Kind);
+public sealed record ModuleLibraryBook(string Id,string Title,string Category,string Subject,string Grade,string Region,string Kind,
+    string[]? Subjects=null,string[]? Grades=null,string[]? Regions=null,string[]? ClassTypes=null,
+    ModuleLibraryFormat[]? Formats=null);
+public sealed record ModuleLibraryFormat(string Id,string Format);
 public sealed record ModuleLibraryQuestion(string Id,string Revision,string Label,string Text,bool HasPreview,string? PreviewPath);
 public sealed record ModuleLibraryNote(string Id,string Revision,string Text,int BeforeQuestionIndex,bool HasPreview=false,string? PreviewPath=null);
 public sealed record ModuleLibraryModule(string Id,string Title,string Region,string Difficulty,ModuleLibraryQuestion[] Questions,string[] Notes,ModuleLibraryNote[] NoteRows);
@@ -14,7 +17,7 @@ public sealed partial class ModuleLibrary(Data db,Access access,LibraryWorkspace
     ResearchStore research,IConfiguration config,IObjects objects,Files files,LibraryObjects blobs,WordDocuments words,LibraryEditDb editions,IMemoryCache locations,MaterialQuestionBank bankIndex)
 {
     sealed record Source(ModuleLibraryBook Card,string File,string Key,Guid? Course,Guid? Id,string Version,
-        CourseMaterial? Material=null,BookImport? Book=null,Handout? Handout=null,ResearchDraft? Draft=null);
+        CourseMaterial? Material=null,BookImport? Book=null,Handout? Handout=null,ResearchDraft? Draft=null,LibraryArchiveSource? Archive=null);
     Dictionary<string,Source>? catalog;
     readonly Dictionary<string,Source> loaded=[];
     readonly Dictionary<string,ModuleLibraryDetail> details=[];
@@ -44,14 +47,15 @@ public sealed partial class ModuleLibrary(Data db,Access access,LibraryWorkspace
         var used=new HashSet<Guid>();
         void Add(string kind,Guid? id,string title,string file,string key,Guid? course,string version,
             CourseMaterial? material=null,BookImport? book=null,Handout? handout=null,ResearchDraft? draft=null,
-            Dictionary<string,string[]>? tags=null,string? archiveId=null)
+            Dictionary<string,string[]>? tags=null,LibraryArchiveSource? archive=null)
         {
-            var sid=kind+"-"+(archiveId??id.ToString());
+            var sid=kind+"-"+(archive is null?id.ToString():LibraryObjects.Sha(archive.Id));
             var t=LibraryClassification.Merge(LibraryClassification.Infer(file+" "+title,course.HasValue?courses.GetValueOrDefault(course.Value,""):""),tags??[]);
-            var subject=draft?.Subject??One(t,"subject");
-            var category=subject.Length>0?subject:"待分类";
-            result[sid]=new(new(sid,title,category,subject,draft?.Grade??One(t,"grade"),draft?.Region??One(t,"region"),kind),
-                file,key,course,id,version,material,book,handout,draft);
+            if(!string.IsNullOrWhiteSpace(draft?.Subject)) t["subject"]=[draft.Subject];
+            if(!string.IsNullOrWhiteSpace(draft?.Grade)) t["grade"]=[LibraryClassification.NormalizeValue("grade",draft.Grade)];
+            if(!string.IsNullOrWhiteSpace(draft?.Region)) t["region"]=[LibraryClassification.NormalizeValue("region",draft.Region)];
+            var card=ApplyTags(new(sid,title,"","","","",kind),t);
+            result[sid]=new(card,file,key,course,id,version,material,book,handout,draft,archive);
         }
         foreach(var b in books){used.Add(b.Id);Add("book",b.Id,Path.GetFileNameWithoutExtension(b.FileName),b.FileName,b.OriginalKey,b.CourseId,b.Revision.ToString(),book:b,tags:(await labels.Labels("b:"+b.Id,ct)).Tags);}
         foreach(var row in handouts){var h=row.H;used.Add(h.Id);Add("handout",h.Id,Path.GetFileNameWithoutExtension(h.FileName),h.FileName,h.OriginalKey,row.CourseId,h.Revision.ToString(),handout:h,tags:(await labels.Labels("h:"+h.Id,ct)).Tags);}
@@ -77,10 +81,11 @@ public sealed partial class ModuleLibrary(Data db,Access access,LibraryWorkspace
                 var tags=LibraryClassification.Merge(a.SuggestedTags,(await labels.Labels(a.Id,ct)).Tags);
                 if(alias!=null && result.TryGetValue("material-"+alias.MaterialId,out var existing)){
                     var card=existing.Card;
-                    var subject=One(tags,"subject");
-                    result[card.Id]=existing with {Card=card with {Category=subject.Length>0?subject:card.Category, Subject=subject.Length>0?subject:card.Subject,
-                        Grade=tags.ContainsKey("grade")?One(tags,"grade"):card.Grade,Region=tags.ContainsKey("region")?One(tags,"region"):card.Region}};
-                }else Add("archive",null,a.Title,a.FileName,a.ObjectKey,null,a.Sha256,tags:tags,archiveId:LibraryObjects.Sha(a.Id));
+                    var prior=new Dictionary<string,string[]> {
+                        ["subject"]=card.Subjects??[],["grade"]=card.Grades??[],["region"]=card.Regions??[],["classType"]=card.ClassTypes??[]};
+                    result[card.Id]=existing with {Card=ApplyTags(card,LibraryClassification.Merge(prior,tags)),
+                        Archive=string.Equals(Path.GetFileName(existing.File),Path.GetFileName(a.FileName),StringComparison.OrdinalIgnoreCase)?a:existing.Archive};
+                }else Add("archive",null,a.Title,a.FileName,a.ObjectKey,null,a.Sha256,tags:tags,archive:a);
             }
         }
         if(Want("mine") && (Guid.TryParse(config["Research:OwnerStaffId"],out var owner)&&owner==actor.Id ||
@@ -90,13 +95,64 @@ public sealed partial class ModuleLibrary(Data db,Access access,LibraryWorkspace
         return result;
     }
 
-    public async Task<object> Books(string? q,string? category,int page,CancellationToken ct)
+    static ModuleLibraryBook ApplyTags(ModuleLibraryBook card,Dictionary<string,string[]> tags)
     {
-        Guard.That(page is >=1 and <=10000 && (q?.Length??0)<=120 && (category?.Length??0)<=80,"讲义筛选无效");
-        var all=(await Sources(ct)).Values.Select(s=>s.Card)
-            .Where(b=>string.IsNullOrWhiteSpace(q)||(b.Title+" "+b.Subject+" "+b.Grade+" "+b.Region).Contains(q.Trim(),StringComparison.OrdinalIgnoreCase)).ToArray();
-        var items=all.Where(b=>string.IsNullOrEmpty(category)||b.Category==category).OrderBy(b=>b.Category).ThenBy(b=>b.Title).ThenBy(b=>b.Id).ToArray();
-        return new{items=items.Skip((page-1)*PageSize).Take(PageSize),categories=all.GroupBy(b=>b.Category).OrderBy(g=>g.Key).Select(g=>new{name=g.Key,count=g.Count()}),total=items.Length,page,pageSize=PageSize};
+        var subject=One(tags,"subject");
+        return card with {Subject=subject,Category=subject.Length>0?subject:"待分类",Grade=One(tags,"grade"),Region=One(tags,"region"),
+            Subjects=tags.GetValueOrDefault("subject")??[],Grades=tags.GetValueOrDefault("grade")??[],
+            Regions=tags.GetValueOrDefault("region")??[],ClassTypes=tags.GetValueOrDefault("classType")??[]};
+    }
+
+    static LibraryShelfFormats.Entry FormatSource(Source s)
+    {
+        var card=s.Card;
+        var classification=string.Join(";",new[]{card.Subjects,card.Grades,card.Regions,card.ClassTypes}
+            .Select(a=>string.Join(",",(a??[]).Order(StringComparer.Ordinal))));
+        if(s.Archive is {} a) return new(card.Id,s.File,"archive|"+classification,a.Aliases);
+        if(s.Material is {} m) return new(card.Id,s.File,
+            string.Join("|","course",m.CourseId,m.Role,m.Audience,string.Join(",",m.LectureIds.Order()),classification),
+            [m.OriginalRelativePath]);
+        return new(card.Id,s.File,"",[]);
+    }
+
+    public async Task<object> Books(string? q,string? category,string? subject,string? grade,string? region,int page,CancellationToken ct,string? classType=null)
+    {
+        Guard.That(page is >=1 and <=10000 && (q?.Length??0)<=120 && (category?.Length??0)<=80 && (subject?.Length??0)<=60 &&
+            (grade?.Length??0)<=60 && (region?.Length??0)<=60 && (classType?.Length??0)<=60,"讲义筛选无效");
+        var query=q?.Trim();
+        string? Norm(string key,string? value)=>string.IsNullOrWhiteSpace(value)?null:LibraryClassification.NormalizeValue(key,value);
+        grade=Norm("grade",grade);region=Norm("region",region);subject=Norm("subject",subject);classType=Norm("classType",classType);
+        var sources=await Sources(ct);
+        var groups=LibraryShelfFormats.Group(sources.Values.Select(FormatSource));
+        // Scope and aliases were resolved only from sources already permitted to this caller.
+        // Do not delete or alias the original IDs; a format button opens its exact source.
+        var baseCards=groups.Where(g=>string.IsNullOrEmpty(query)||g.Members.Any(id=>{
+                var row=sources[id];var card=row.Card;
+                return (card.Title+" "+row.File+" "+string.Join(" ",(card.Subjects??[]).Concat(card.Grades??[]).Concat(card.Regions??[]).Concat(card.ClassTypes??[])))
+                    .Contains(query,StringComparison.OrdinalIgnoreCase);
+            }))
+            .Select(g=>g.Members.Length==1?sources[g.Primary].Card:sources[g.Primary].Card with {
+                Formats=g.Members.Select(id=>new ModuleLibraryFormat(id,LibraryShelfFormats.Format(sources[id].File))).ToArray()
+            }).ToArray();
+        bool InCategory(ModuleLibraryBook b)=>string.IsNullOrWhiteSpace(category)||b.Category==category;
+        bool InSubject(ModuleLibraryBook b)=>subject==null||b.Subjects!.Contains(subject);
+        bool InGrade(ModuleLibraryBook b)=>grade==null||b.Grades!.Contains(grade);
+        bool InRegion(ModuleLibraryBook b)=>region==null||b.Regions!.Contains(region);
+        bool InTier(ModuleLibraryBook b)=>classType==null||b.ClassTypes!.Contains(classType);
+        var items=baseCards.Where(InCategory).Where(InSubject).Where(InGrade).Where(InRegion).Where(InTier)
+            .OrderBy(b=>b.Category).ThenBy(b=>b.Title).ThenBy(b=>b.Id).ToArray();
+        static object[] Facet(IEnumerable<ModuleLibraryBook> rows,Func<ModuleLibraryBook,IEnumerable<string>> axis)=>
+            rows.SelectMany(axis).Where(x=>!string.IsNullOrWhiteSpace(x)).GroupBy(x=>x,StringComparer.Ordinal)
+            .OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>(object)new{name=x.Key,count=x.Count()}).ToArray();
+        return new {
+            items=items.Skip((page-1)*PageSize).Take(PageSize),
+            categories=Facet(baseCards.Where(InSubject).Where(InGrade).Where(InRegion).Where(InTier),b=>[b.Category]),
+            subjects=Facet(baseCards.Where(InCategory).Where(InGrade).Where(InRegion).Where(InTier),b=>b.Subjects!),
+            grades=Facet(baseCards.Where(InCategory).Where(InSubject).Where(InRegion).Where(InTier),b=>b.Grades!),
+            regions=Facet(baseCards.Where(InCategory).Where(InSubject).Where(InGrade).Where(InTier),b=>b.Regions!),
+            classTypes=Facet(baseCards.Where(InCategory).Where(InSubject).Where(InGrade).Where(InRegion),b=>b.ClassTypes!),
+            total=items.Length,page,pageSize=PageSize,selection=new{category,subject,grade,region}
+        };
     }
     async Task<Source> Allowed(string id,CancellationToken ct)
     {
@@ -284,7 +340,7 @@ public sealed partial class ModuleLibrary(Data db,Access access,LibraryWorkspace
     {
         var group=app.MapGroup("/api/module-library").AddEndpointFilter(async (ctx,next)=>{
             ctx.HttpContext.Response.Headers.CacheControl="private, no-store";return await next(ctx);});
-        group.MapGet("/books",(string? q,string? category,int? page,ModuleLibrary lib,CancellationToken ct)=>lib.Books(q,category,page??1,ct));
+        group.MapGet("/books",(string? q,string? category,string? subject,string? grade,string? region,string? classType,int? page,ModuleLibrary lib,CancellationToken ct)=>lib.Books(q,category,subject,grade,region,page??1,ct,classType));
         group.MapGet("/books/{id}",(string id,ModuleLibrary lib,CancellationToken ct)=>lib.Open(id,ct));
         group.MapGet("/books/{id}/original",async (string id,bool? preview,ModuleLibrary lib,CancellationToken ct)=>preview==true?await lib.SourcePreview(id,ct):await lib.Original(id,ct));
         group.MapGet("/books/{id}/images",(string id,string moduleId,string questionId,string revision,ModuleLibrary lib,CancellationToken ct)=>lib.Images(id,moduleId,questionId,revision,ct));
