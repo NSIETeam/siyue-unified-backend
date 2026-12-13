@@ -21,3 +21,9 @@ dotnet run --project backend/tests/SeasonalCurriculum -- teaching/curriculum/coo
 ```
 
 只启用知识点卡、暂不授权旧题云端复用时，配置证据包但不设置 `SeasonalHandouts:CurriculumTags`。绑定卡走完整自编与独立复核；已有未绑定大纲仍用旧流程。
+
+## 地区课位与讲义资料格式回归
+
+`dotnet run --project backend/tests/RegionalShelf` 验证分类别名、保留独立校区和学段、只在来源一致且无歧义时合并文件展示、地区课位拼接、旧课位兼容及大纲保存。测试只用合成数据。
+
+线上发布从已在用的源码基线构建；比较 `Siyue.Server.deps.json`、`Siyue.Server.runtimeconfig.json`，排空队列再同步切换 API 与 Worker。上线后核对两个进程实际映射相同的当前 DLL，不能只看磁盘版本。
