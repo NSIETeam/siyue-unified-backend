@@ -178,7 +178,7 @@ public sealed partial class SeasonalHandouts
         ValidateOutlineScope(lecture);
         var catalog = ReadCatalog();
         var imageRoot = Path.Combine(CatalogRoot,"images");
-        var scopes = CurriculumScopes(plan,lecture,catalog,imageRoot);
+        var scopes = CurriculumScopes(plan,lecture,catalog,imageRoot,modelConfig.GetValue("LearningAi:Vision",true));
         var endpoint = ExternalModelClient.NormalizeEndpoint(modelConfig["LearningAi:Endpoint"] ?? "", "chat-completions");
         Guard.That(ExternalModelClient.Provider(endpoint)=="mimo" &&
             VariantGenerator.Protocol(modelConfig)=="chat-completions" && VariantGenerator.Configured(modelConfig),

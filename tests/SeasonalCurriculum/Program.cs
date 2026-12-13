@@ -5,8 +5,12 @@ using Microsoft.Extensions.Configuration;
 using Siyue;
 using S = Siyue.SeasonalHandouts;
 
+if (args is [var packPath, "--local-archive", var catalogPath, var tagsPath]) {
+    await LocalArchive.Run(packPath,catalogPath,tagsPath);
+    return;
+}
 if (args.Length is <1 or >2 || args.Length==2 && args[1]!="--live-synthetic")
-    throw new ArgumentException("Usage: SeasonalCurriculum <coordinates-pilot.json> [--live-synthetic]");
+    throw new ArgumentException("Usage: SeasonalCurriculum <coordinates-pilot.json> [--live-synthetic | --local-archive <library-directory> <draft-tags.json>]");
 var live=args.Length==2;
 var pack=Json.Read<S.CurriculumPack>(File.ReadAllText(args[0]));
 S.ValidateCurriculum(pack);
@@ -153,7 +157,8 @@ sealed class Factory(Func<JsonElement,object> reply):IHttpClientFactory {
     public HttpClient CreateClient(string name)=>new(new Fake(async(r,c)=>{
         Requests++;
         using var input=JsonDocument.Parse(await r.Content!.ReadAsStringAsync(c));
-        var text=input.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
+        var content=input.RootElement.GetProperty("messages")[1].GetProperty("content");
+        var text=(content.ValueKind==JsonValueKind.Array?content[0].GetProperty("text"):content).GetString()!;
         using var payload=JsonDocument.Parse(text);
         return new(HttpStatusCode.OK){Content=JsonContent.Create(new {
             choices=new[]{new {finish_reason="stop",message=new {content=Json.Write(reply(payload.RootElement))}}}

@@ -68,6 +68,13 @@ public sealed partial class SeasonalHandouts
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(item.Module.Objective+"\n"+text)));
     }
 
+    static bool CanReviewOriginalText(Block block)
+    {
+        var text=block.ReviewText ?? block.Excerpt;
+        return (block.ReviewText is not null || block.Excerpt.Length<260) &&
+            HasContent(text,text.Length) && !ExternalDependency.IsMatch(text);
+    }
+
     static QualityPart QualityOriginal(Block block,MaterialSource? visibleSource,MaterialSource reviewSource,string root,bool vision)
     {
         Guard.That(block.Images.Length>0,"原稿缺少裁片，请换素材",422);
@@ -79,7 +86,7 @@ public sealed partial class SeasonalHandouts
         }).ToArray();
         var text=block.ReviewText ?? block.Excerpt;
         var truncated=block.ReviewText is null && block.Excerpt.Length>=260;
-        Guard.That(vision || (!truncated && HasContent(text,text.Length) && !ExternalDependency.IsMatch(text)),
+        Guard.That(vision || CanReviewOriginalText(block),
             "原稿需核对题图或完整文字；当前 MiMo 未开启视觉，请改选可核对的素材或自编",422);
         return new(OriginalPart(block,visibleSource),text,block.Id,reviewSource,vision?images:[],truncated);
     }

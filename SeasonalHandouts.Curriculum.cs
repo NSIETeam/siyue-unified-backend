@@ -196,7 +196,7 @@ public sealed partial class SeasonalHandouts
         }
     }
 
-    Dictionary<string,CurriculumSlotScope>? CurriculumScopes(Plan plan,Lecture lecture,Catalog catalog,string imageRoot)
+    Dictionary<string,CurriculumSlotScope>? CurriculumScopes(Plan plan,Lecture lecture,Catalog catalog,string imageRoot,bool vision)
     {
         if (lecture.Modules.All(m=>m.CardId is null)) return null;
         var pack=ReadCurriculum();
@@ -228,7 +228,7 @@ public sealed partial class SeasonalHandouts
         }
         foreach (var tag in ReadTags(pack)?.Tags ?? []) {
             if (tag.Status!="approved" || tag.Supporting.Concat(tag.RequiredSkills).Any(s=>s!=tag.Primary && !allowed.Contains(s)) ||
-                !catalog.Blocks.TryGetValue(tag.BlockId,out var block)) continue;
+                (!catalog.Blocks.TryGetValue(tag.BlockId,out var block) || !vision && !CanReviewOriginalText(block))) continue;
             var slot=result.Values.SingleOrDefault(s=>s.Card.Id==tag.Primary);
             if (slot is not null && !tag.RequiredSkills.Concat(tag.Supporting).Intersect(slot.Card.ExcludedSkills ?? []).Any() &&
                 string.Equals(ArchiveContentDigest(block,imageRoot),tag.Digest,StringComparison.OrdinalIgnoreCase))
