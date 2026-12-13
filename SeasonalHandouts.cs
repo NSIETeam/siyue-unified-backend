@@ -30,8 +30,9 @@ public sealed partial class SeasonalHandouts(IConfiguration config, ILogger<Seas
     static readonly string[] Regions = ["济南","广州","通用"];
     const string GeneralRegion = "通用";
     static readonly Regex PlanKey = new("^[789]-[春寒秋暑]-(?:A|S[+]?)$", RegexOptions.CultureInvariant);
-    // 四段式：地区-年级-季节-班型。地区只认这三个值，其余城市（西安、苏州等）归「通用」。
-    static readonly Regex RegionPlanKey = new("^(?<region>济南|广州|通用)-(?<grade>[789])-(?<season>[春寒秋暑])-(?<tier>A|S[+]?)$", RegexOptions.CultureInvariant);
+    // 四段式：地区-年级-季节-班型。地区只认这三个值（其余城市归「通用」）；班型是独立档，
+    // 推荐生/自招/超A 不并进 S+（2026-12-13 教研确认）。
+    static readonly Regex RegionPlanKey = new("^(?<region>济南|广州|通用)-(?<grade>[789])-(?<season>[春寒秋暑])-(?<tier>S[+]|S|A|超A|自招|推荐生|双周班|领航班)$", RegexOptions.CultureInvariant);
     static readonly Regex ImageName = new(@"^b[a-f0-9]{18}-m[0-9]+-r3-i[0-9]+-p[0-9]+[.]jpg$", RegexOptions.CultureInvariant);
     static readonly object[] WriteLocks = Enumerable.Range(0,64).Select(_ => new object()).ToArray();
     readonly SemaphoreSlim modelCapacity = new(3);
@@ -135,11 +136,10 @@ public sealed partial class SeasonalHandouts(IConfiguration config, ILogger<Seas
 
     public object Summary() {
         var catalog = ReadCatalog();
-        // 地区 × 36 个课位。前端的 key 一律四段式；三段式只留给历史链接。
-        var plans = Regions.SelectMany(region => catalog.Plans.Select(p => new {
-            Key = region + "-" + p.Key, p.Grade, p.Season, p.Tier, Region = region, Legacy = p.Key
-        }));
-        return new { catalog.Counts, plans, curriculum=CurriculumOptions() };
+        // 课位由库里现状生成：通用 36 个 + 各城市实际有的班型。前端 key 一律四段式，
+        // 三段式只留给历史链接；库里有但不该下发的班型不会出现在列表里。
+        return new { catalog.Counts, plans = RegionalSlots(catalog), regions = Regions,
+            tiers = TierOrder, curriculum = CurriculumOptions() };
     }
 
     public IResult Image(string name)
